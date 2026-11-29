@@ -292,7 +292,7 @@ def sum_vtrace_loss(target_logits_all, trajectories, baselines, rewards, selecte
 
     #fields_weight = [0, 0, 0, 0, 0, 0]
     #fields_weight = [1, 0, 1, 0, 1, 1]
-    fields_weight = FIELDS_WEIGHT_1
+    fields_weight = FIELDS_WEIGHT_1 # 每种动作类型的损失权重
 
     loss = 0.
     # ACTION_FIELDS：遍历所有预测的动作
@@ -313,20 +313,44 @@ def sum_vtrace_loss(target_logits_all, trajectories, baselines, rewards, selecte
     del trajectories, discounts, unit_type_entity_mask, rewards
     del values, selected_mask, entity_mask, mask_provided, fields_weight
 
+    # 这里返回的损失就是动作策略结合每个动作对应价值的衡量的损失
     return loss
 
 
 def sum_upgo_loss(target_logits_all, trajectories, baselines, selected_mask, entity_mask, device):
+    '''
+    target_logits_all: 目标动作的logits分布，总共会有6种不同的动作策略
+    action_type      [T, B, 动作种类数]
+    delay            [T, B, delay类别数]
+    queue            [T, B, 2]
+    units            [T, B, 4, 512]
+    target_unit      [T, B, 512]
+    target_location  [T, B, world_size²]
+    trajectories：采集轨迹，22 字段按 [时间][batch] 嵌套
+    winloss_baseline： 对应轨迹输赢的价值，shape [T, B]
+    selected_mask： 已经被选择单位的掩码，[T, B, max_selected+1] = [8, 8, 4]
+    entity_mask： 可以选择单位的掩码，	[T, B, 512]
+    device： 执行设备
+    '''
     """Computes the split upgo policy gradient loss."""
     print('sum_upgo_loss') if debug else None
 
+    # 把 Trajectory 的 22 个字段各切掉最后一个时间步，重新组装成一个新的 Trajectory——完成“T 步 → T−1 次转移”的对齐。
     trajectories = Trajectory(*tuple(item[:-1] for item in trajectories))
+    # 代表该轨迹是否到达了终点，shape [7, B]
     discounts = torch.tensor(~np.array(trajectories.is_final, dtype=np.bool), dtype=torch.float32, device=device)
     unit_type_entity_mask = torch.tensor(np.array(trajectories.unit_type_entity_mask), dtype=torch.float32, device=device)
+    # 每步真实输赢奖励 r_t（不是伪奖励），shape is [7, B]
     reward = torch.tensor(np.array(trajectories.reward), dtype=torch.float32, device=device)
 
     values = baselines[:-1]
-    returns = RA.upgo_returns(values, reward, discounts, baselines[-1])
+    '''
+    values: (T-1, B) 对应轨迹输赢的价值
+    reward: 每步真实输赢奖励 r_t（不是伪奖励），shape is [T-1, B]
+    discounts: 代表该轨迹是否到达了终点，shape [T-1, B]
+    baselines: 对应轨迹输赢的价值 shape [1, B]
+    '''
+    returns = RA.upgo_returns(values, reward, discounts, baselines[-1]) # 计算得到轨迹的回报
     [selected_mask, entity_mask] = [a[:-1] for a in [selected_mask, entity_mask]]
     mask_provided = [selected_mask, entity_mask, unit_type_entity_mask]
 
@@ -422,6 +446,7 @@ def get_logprob_and_rhos(target_logits_all, field, trajectories, mask_provided):
 
     all_logits = [target_logits, behavior_logits]
     show = False
+    # 对于以下动作类型的特殊处理
     if field == "units":
         select_units_num = torch.tensor(trajectories.player_select_units_num, dtype=torch.float32, device=device)
         entity_num = torch.tensor(trajectories.entity_num, dtype=torch.float32, device=device)
@@ -509,10 +534,10 @@ def loss_function(agent, trajectories, use_opponent_state=True,
     BASELINE_COSTS_AND_REWARDS = get_baseline_hyperparameters()
 
     loss_all = 0.
-    loss_dict = {}
+    loss_dict = {} # 跟踪损失的变化
 
     # Vtrace Loss:
-    reward_index = 0
+    reward_index = 0 # todo 作用
     loss_actor_critic = 0.
 
     for baseline, costs_and_rewards in zip(baselines, BASELINE_COSTS_AND_REWARDS):
@@ -545,7 +570,7 @@ def loss_function(agent, trajectories, use_opponent_state=True,
         #loss_vtrace = vtrace_weight * loss_vtrace
         loss_vtrace = vtrace_weight * loss_vtrace
         loss_dict.update({reward_name + "-loss_vtrace:": loss_vtrace.item()})
-        loss_actor_critic += loss_vtrace
+        loss_actor_critic += loss_vtrace # 将动作策略的损失加入到总损失中
         reward_index += 1
         del loss_baseline, loss_vtrace, rewards
 

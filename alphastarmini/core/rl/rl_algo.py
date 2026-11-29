@@ -62,6 +62,10 @@ def multistep_forward_view(rewards, pcontinues, state_values, lambda_,):
       pcontinues: Tensor of shape `[T, B]` containing discounts.
       state_values: Tensor of shape `[T, B]` containing state values.
       lambda_: Mixing parameter lambda.
+        rewards: 每步真实输赢奖励 r_t（不是伪奖励），shape is [T-1, B]
+        discounts/pcontinues: 代表该轨迹是否到达了终点，shape [T-1, B]
+        next_values/state_values: 组成一个对应 values 偏移一个时刻的序列， shape is [T, B]
+        lambdas/lambda_: 标识每一个时刻对比原动作状态价值高的点，高则表示1，小于表示0，最后一个时刻恒为1 shape is （T-1, B]
     Returns:
         Tensor of shape `[T, B]` containing multistep returns.
     """
@@ -360,12 +364,17 @@ def upgo_returns(values, rewards, discounts, bootstrap, debug=False):
       rewards: Rewards received moving to the next state. Shape [T, B].
       discounts: If the step is NOT final. Shape [T, B].
       bootstrap: Bootstrap values. Shape [B].
+    values: (T-1, B) 对应轨迹输赢的价值
+    reward: 每步真实输赢奖励 r_t（不是伪奖励），shape is [T-1, B]
+    discounts: 代表该轨迹是否到达了终点，shape [T-1, B]
+    baselines: 对应轨迹输赢的价值 shape [B]
     Returns:
       UPGO return targets. Shape [T, B].
     """
     # we change it to pytorch version
     # next_values = np.concatenate((values[1:], np.expand_dims(bootstrap, axis=0)), axis=0)
     # next_values. Shape [T, B].
+    # 组成一个对应 values 偏移一个时刻的序列
     next_values = torch.cat([values[1:], bootstrap.unsqueeze(dim=0)], dim=0)
 
     # print("next_values:", next_values) if debug else None
@@ -378,18 +387,26 @@ def upgo_returns(values, rewards, discounts, bootstrap, debug=False):
 
     # Upgo can be viewed as a lambda return! The trace continues (i.e. lambda =
     # 1.0) if r_t + V_tp1 > V_t. original G_t = r_t +  
+    # lambdas shape is （T-1, B]
     lambdas = (rewards + discounts * next_values) >= values
     print("lambdas:", lambdas) if debug else None
 
     # change the bool tensor to float tensor
-    lambdas = lambdas.float()
+    lambdas = lambdas.float() # 新的奖励待遇预测的价值则表示1.0， 否则则是0.0
     print("lambdas:", lambdas) if debug else None
 
     # Shift lambdas left one slot, such that V_t matches indices with lambda_tp1.
     # lambdas = np.concatenate((lambdas[1:], np.ones_like(lambdas[-1:])), axis=0)
+    # todo 这里的含义，为什么最后一个时刻只能为1
     lambdas = torch.cat([lambdas[1:], torch.ones_like(lambdas[-1:], device=lambdas.device)], dim=0)
     print("lambdas:", lambdas) if debug else None
 
+    '''
+    next_values: 组成一个对应 values 偏移一个时刻的序列， shape is [T, B]
+    rewards: 每步真实输赢奖励 r_t（不是伪奖励），shape is [T-1, B]
+    discounts: 代表该轨迹是否到达了终点，shape [T-1, B]
+    lambdas: 标识每一个时刻对比原动作状态价值高的点，高则表示1，小于表示0，最后一个时刻恒为1 shape is （T-1, B]
+    '''
     return lambda_returns(next_values, rewards, discounts, lambdas)
 
 
